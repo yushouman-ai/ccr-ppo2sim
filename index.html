@@ -1051,7 +1051,7 @@
             text-shadow: 0 -1px 1px #000;
             -webkit-touch-callout: none;
             -webkit-user-select: none;
-            touch-action: manipulation;
+            touch-action: none;
         }
 
         .mav-btn-round:active {
@@ -2227,12 +2227,8 @@
         <div class="panel">
             <div class="panel-title">MAV</div>
             <div class="mav-container">
-                <button class="mav-btn-round mav-o2" id="btn-mav-o2" onmousedown="startInject('o2')"
-                    onmouseup="stopInject()" ontouchstart="event.preventDefault(); startInject('o2')"
-                    ontouchend="stopInject()">O2</button>
-                <button class="mav-btn-round mav-dil" id="btn-mav-dil" onmousedown="startInject('dil')"
-                    onmouseup="stopInject()" ontouchstart="event.preventDefault(); startInject('dil')"
-                    ontouchend="stopInject()">DIL</button>
+                <button class="mav-btn-round mav-o2" id="btn-mav-o2">O2</button>
+                <button class="mav-btn-round mav-dil" id="btn-mav-dil">DIL</button>
             </div>
         </div>
     </div>
@@ -2422,6 +2418,27 @@
         // --- 音频管理器 ---
         const audioManager = {
             ctx: null, masterGain: null, oceanGain: null, hissGain: null, dpvGain: null, noiseBuffer: null,
+            ensureCtx() {
+                if (!this.ctx) {
+                    this.init();
+                    const audioToggle = document.getElementById('audio-toggle');
+                    if (audioToggle && !audioToggle.checked) {
+                        audioToggle.checked = true;
+                        if (audioToggle.parentElement) {
+                            audioToggle.parentElement.classList.remove('audio-prompt-pulse');
+                        }
+                    }
+                    const volSlider = document.getElementById('audio-volume');
+                    const vol = volSlider ? parseFloat(volSlider.value) : 0.8;
+                    if (this.masterGain && this.ctx) {
+                        this.masterGain.gain.setValueAtTime(vol, this.ctx.currentTime);
+                    }
+                }
+                if (this.ctx && this.ctx.state === 'suspended') {
+                    this.ctx.resume().catch(() => {});
+                }
+                return !!this.ctx;
+            },
             init() {
                 if (this.ctx) return;
                 this.ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -2437,18 +2454,39 @@
                     b3 = 0.86650 * b3 + white * 0.3104856; b4 = 0.55000 * b4 + white * 0.5329522; b5 = -0.7616 * b5 - white * 0.0168980;
                     data[i] = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362; data[i] *= 0.11; b6 = white * 0.115926;
                 }
+                // 消除 2 秒循环 seam click：首尾 50ms 交叉淡化 (Crossfade)
+                const fadeLen = Math.floor(this.ctx.sampleRate * 0.05);
+                for (let i = 0; i < fadeLen; i++) {
+                    const ratio = i / fadeLen;
+                    const fadeOut = Math.cos(ratio * (Math.PI / 2));
+                    const fadeIn = Math.sin(ratio * (Math.PI / 2));
+                    const tailIdx = bufferSize - fadeLen + i;
+                    const blended = data[i] * fadeIn + data[tailIdx] * fadeOut;
+                    data[i] = blended;
+                    data[tailIdx] = blended;
+                }
                 this.createOcean(); this.createHiss(); this.createDPV();
             },
-            toggle(on) { if (on) this.init(); if (this.ctx) this.ctx.resume(); this.masterGain.gain.setTargetAtTime(on ? document.getElementById('audio-volume').value : 0, this.ctx.currentTime, 0.1); },
-            setVolume(v) { if (this.masterGain) this.masterGain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.1); },
+            toggle(on) {
+                if (on) {
+                    this.ensureCtx();
+                }
+                if (this.ctx) {
+                    if (on) this.ctx.resume().catch(() => {});
+                    const vol = on ? parseFloat(document.getElementById('audio-volume')?.value || 0.8) : 0;
+                    this.masterGain.gain.setTargetAtTime(vol, this.ctx.currentTime, 0.1);
+                }
+            },
+            setVolume(v) { if (this.masterGain && this.ctx) this.masterGain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.1); },
             createOcean() {
                 const noise = this.ctx.createBufferSource(); noise.buffer = this.noiseBuffer; noise.loop = true;
                 this.oceanGain = this.ctx.createGain(); this.oceanGain.gain.value = 0.2;
                 const filter = this.ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 350;
-                noise.connect(filter); filter.connect(this.oceanGain); this.oceanGain.connect(this.masterGain); noise.start();
+                noise.connect(filter); filter.connect(this.oceanGain); this.oceanGain.connect(this.masterGain);
+                noise.start(0, Math.random() * 1.5);
             },
             playClick() {
-                if (!this.ctx) return;
+                if (!this.ensureCtx()) return;
                 const now = this.ctx.currentTime;
                 const osc = this.ctx.createOscillator(), g = this.ctx.createGain();
                 osc.type = 'square'; osc.frequency.setValueAtTime(1800, now); osc.frequency.exponentialRampToValueAtTime(100, now + 0.01);
@@ -2459,12 +2497,17 @@
                 const noise = this.ctx.createBufferSource(); noise.buffer = this.noiseBuffer; noise.loop = true;
                 this.hissGain = this.ctx.createGain(); this.hissGain.gain.value = 0;
                 const filter = this.ctx.createBiquadFilter(); filter.type = 'bandpass'; filter.frequency.value = 1000; filter.Q.value = 1.0;
-                noise.connect(filter); filter.connect(this.hissGain); this.hissGain.connect(this.masterGain); noise.start();
+                noise.connect(filter); filter.connect(this.hissGain); this.hissGain.connect(this.masterGain);
+                noise.start(0, Math.random() * 1.5);
             },
-            setHiss(on) { if (this.hissGain) this.hissGain.gain.setTargetAtTime(on ? 0.2 : 0, this.ctx.currentTime, 0.1); },
+            setHiss(on) {
+                if (on && !this.ensureCtx()) return;
+                if (this.hissGain && this.ctx) this.hissGain.gain.setTargetAtTime(on ? 0.2 : 0, this.ctx.currentTime, 0.1);
+            },
 
             // --- Magnetic Drive Sound Simulation ---
             createDPV() {
+                if (this.dpvGain) return;
                 this.dpvGain = this.ctx.createGain();
                 this.dpvGain.gain.value = 0;
 
@@ -2514,18 +2557,20 @@
 
                 this.dpvOsc.start();
                 inverterOsc.start();
-                waterNoise.start();
+                waterNoise.start(0, Math.random() * 1.5);
 
-                // 保存引用以便在启动时做变调处理
                 this.dpvMotorRef = this.dpvOsc;
             },
 
             setDPV(on) {
-                if (!this.dpvGain) return;
+                if (on) {
+                    if (!this.ensureCtx()) return;
+                    if (!this.dpvGain) this.createDPV();
+                }
+                if (!this.dpvGain || !this.ctx) return;
                 const now = this.ctx.currentTime;
 
                 if (on) {
-                    // 启动：音量淡入 + 扭矩爬升变调 (200Hz -> 400Hz)
                     this.dpvGain.gain.cancelScheduledValues(now);
                     this.dpvGain.gain.setValueAtTime(0, now);
                     this.dpvGain.gain.linearRampToValueAtTime(0.3, now + 0.2);
@@ -2536,7 +2581,6 @@
                         this.dpvMotorRef.frequency.exponentialRampToValueAtTime(400, now + 0.3);
                     }
                 } else {
-                    // 停止：快速淡出 + 减速变调
                     this.dpvGain.gain.cancelScheduledValues(now);
                     this.dpvGain.gain.setTargetAtTime(0, now, 0.1);
 
@@ -2554,28 +2598,22 @@
             createBreath() {
                 if (this.breathGain) return;
 
-                // Main Gain Stage
                 this.breathGain = this.ctx.createGain();
                 this.breathGain.gain.value = 0;
                 this.breathGain.connect(this.masterGain);
 
-                // Noise Source (White Noise)
                 const noise = this.ctx.createBufferSource();
                 noise.buffer = this.noiseBuffer;
                 noise.loop = true;
 
-                // Filter Chain for Resonance
-                // 1. Base Filter (Dynamic)
                 this.breathFilter = this.ctx.createBiquadFilter();
 
-                // 2. Formant Filter (fixed resonance) - mimicking plastic shell/regulator body
                 const formant = this.ctx.createBiquadFilter();
                 formant.type = 'peaking';
                 formant.frequency.value = 1200;
-                formant.Q.value = 0.5; // Reduced Q
-                formant.gain.value = 2; // Reduced Gain
+                formant.Q.value = 0.5;
+                formant.gain.value = 2;
 
-                // 3. Low Cut (remove mud)
                 const lowCut = this.ctx.createBiquadFilter();
                 lowCut.type = 'highpass';
                 lowCut.frequency.value = 100;
@@ -2585,11 +2623,11 @@
                 this.breathFilter.connect(formant);
                 formant.connect(this.breathGain);
 
-                noise.start();
+                noise.start(0, Math.random() * 1.5);
             },
 
             playValveClick() {
-                // Simulates the "Crack" of the demand valve opening
+                if (!this.ctx) return;
                 const t = this.ctx.currentTime;
                 const osc = this.ctx.createOscillator();
                 const g = this.ctx.createGain();
@@ -2597,7 +2635,7 @@
                 osc.frequency.setValueAtTime(800, t);
                 osc.frequency.exponentialRampToValueAtTime(100, t + 0.05);
 
-                g.gain.setValueAtTime(0.03, t); // Reduced from 0.1
+                g.gain.setValueAtTime(0.03, t);
                 g.gain.exponentialRampToValueAtTime(0.01, t + 0.05);
 
                 osc.connect(g);
@@ -2609,75 +2647,74 @@
 
             setBreath(on) {
                 if (on) {
+                    if (!this.ensureCtx()) return;
                     this.createBreath();
                     this.isBreathing = true;
                     this.breathState = 'inhale';
                     this.breathLoop();
                 } else {
                     this.isBreathing = false;
-                    if (this.breathTimer) clearTimeout(this.breathTimer);
-                    if (this.breathGain) this.breathGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.2);
+                    if (this.breathTimer) {
+                        clearTimeout(this.breathTimer);
+                        this.breathTimer = null;
+                    }
+                    if (this.breathGain && this.ctx) {
+                        const now = this.ctx.currentTime;
+                        this.breathGain.gain.cancelScheduledValues(now);
+                        this.breathGain.gain.setTargetAtTime(0, now, 0.05);
+                    }
                 }
             },
 
             breathLoop() {
                 if (!this.isBreathing || !this.ctx) return;
                 const now = this.ctx.currentTime;
+                const m = Math.max(0.5, params.metabolism || 1.0);
 
                 if (this.breathState === 'inhale') {
                     // --- INHALE PHRASE ---
-                    // 1. Mechanical Valve Click
                     this.playValveClick();
 
-                    // 2. Air Rush (Darth Vader style hollow sweep)
-                    // Reset filters for inhale
                     this.breathFilter.type = 'lowpass';
                     this.breathFilter.Q.value = 0.5;
                     this.breathFilter.frequency.cancelScheduledValues(now);
                     this.breathFilter.frequency.setValueAtTime(200, now);
-                    this.breathFilter.frequency.exponentialRampToValueAtTime(1500, now + 1.2);
+                    this.breathFilter.frequency.exponentialRampToValueAtTime(1500, now + Math.min(1.2, 1.2 / m));
 
-                    // Volume Envelope
+                    const inTotal = Math.min(1.6, 1.8 / m);
                     this.breathGain.gain.cancelScheduledValues(now);
                     this.breathGain.gain.setValueAtTime(0, now);
-                    this.breathGain.gain.linearRampToValueAtTime(0.2, now + 0.1);
-                    this.breathGain.gain.linearRampToValueAtTime(0.15, now + 1.2);
-                    this.breathGain.gain.linearRampToValueAtTime(0, now + 1.6);
+                    this.breathGain.gain.linearRampToValueAtTime(0.2, now + 0.08);
+                    this.breathGain.gain.linearRampToValueAtTime(0.15, now + inTotal * 0.75);
+                    this.breathGain.gain.linearRampToValueAtTime(0, now + inTotal);
 
                     this.breathState = 'exhale';
-                    const inhalePause = 2000 / params.metabolism;
+                    const inhalePause = Math.max(600, 2000 / m);
                     this.breathTimer = setTimeout(() => this.breathLoop(), inhalePause);
 
                 } else {
                     // --- EXHALE PHRASE ---
-                    // Bubbles! Needs chopped LFO modulation for texture.
-
-                    // Filter: Lowpass, unmuffled but deep bumps
                     this.breathFilter.type = 'lowpass';
                     this.breathFilter.Q.value = 0.5;
                     this.breathFilter.frequency.cancelScheduledValues(now);
-                    this.breathFilter.frequency.setValueAtTime(600, now); // Fixed muddy frequency
+                    this.breathFilter.frequency.setValueAtTime(600, now);
 
-                    // Complex Volume Envelope (Simulate bubble bursts)
-                    // We can't easily do LFO AM without more nodes, so we'll simulate "glugging" 
-                    // by modulating gain rapidly in the envelope.
+                    const outTotal = Math.min(2.5, 2.8 / m);
                     this.breathGain.gain.cancelScheduledValues(now);
                     this.breathGain.gain.setValueAtTime(0, now);
-                    this.breathGain.gain.linearRampToValueAtTime(0.5, now + 0.1);
+                    this.breathGain.gain.linearRampToValueAtTime(0.4, now + 0.08);
 
-                    // Simulated LFO Ripple
-                    const duration = 2.0;
-                    const steps = 10;
+                    const steps = 8;
                     for (let i = 0; i < steps; i++) {
-                        let t = now + 0.1 + (i / steps) * duration;
-                        let val = 0.15 + Math.random() * 0.2; // Random volume jitter
+                        let t = now + 0.08 + (i / steps) * (outTotal * 0.8);
+                        let val = 0.12 + Math.random() * 0.18;
                         this.breathGain.gain.linearRampToValueAtTime(val, t);
                     }
-                    this.breathGain.gain.linearRampToValueAtTime(0, now + 2.5);
+                    this.breathGain.gain.linearRampToValueAtTime(0, now + outTotal);
 
                     this.breathState = 'inhale';
-                    const exhalePause = 3000 / params.metabolism;
-                    this.breathTimer = setTimeout(() => this.breathLoop(), exhalePause); // Dynamic exhale pause
+                    const exhalePause = Math.max(800, 3000 / m);
+                    this.breathTimer = setTimeout(() => this.breathLoop(), exhalePause);
                 }
             }
         };
@@ -2690,7 +2727,8 @@
 
         // --- 核心逻辑 ---
         const params = { po2: 1.0, displayPo2: 1.0, visualSP: 1.2, computerSP: 1.2, depthM: 10, depthATA: 2.0, loopVolume: 6.0, metabolism: 1.0, mode: 'manual', cmfRate: 0.8, needleBase: 0.8, needleUncompensated: false, solenoidRate: 10.0, mavRate: 30.0, diluentFO2: 0.21, diluentFHe: 0.35, cells: [1.0, 1.0, 1.0], currentPulseLimit: 0 };
-        let solenoidTimer = 0, solenoidShouldFire = false, solenoidActive = false, manualO2 = false, manualDil = false, lastTime = Date.now(), lastSlowUI = 0, lastSolenoidState = false;
+        const sensorOffsets = [0.008, -0.012, 0.004]; // 三单元传感器固有微小偏置
+        let solenoidTimer = 0, solenoidShouldFire = false, solenoidActive = false, manualO2 = false, manualDil = false, slowUITimer = 0, lastSolenoidState = false;
         const history = []; const maxHistory = 400;
 
         function updateUIVal(id, val) { const el = document.getElementById(id); if (el) el.innerText = val; }
@@ -2779,7 +2817,8 @@
         function setDepth(m) {
             let oldATA = params.depthATA; params.depthM = parseFloat(m); params.depthATA = (params.depthM / 10) + 1;
             let ratio = params.depthATA / oldATA;
-            params.po2 = Math.min(params.depthATA, params.po2 * ratio); params.displayPo2 = params.po2; refreshUI();
+            params.po2 = Math.min(params.depthATA, params.po2 * ratio);
+            refreshUI();
         }
 
         function setVO2(val) {
@@ -2809,34 +2848,85 @@
             document.getElementById('hud-sp-container').style.visibility = (mode === 'solenoid' || mode === 'hybrid') ? 'visible' : 'hidden';
         }
 
-        function startInject(t) { if (t === 'o2') manualO2 = true; else manualDil = true; audioManager.setHiss(true); }
-        function stopInject() { manualO2 = false; manualDil = false; audioManager.setHiss(false); }
+        const mav = { o2: false, dil: false };
+        function updateMavAudio() {
+            audioManager.setHiss(mav.o2 || mav.dil);
+        }
+        function setInject(gas, active) {
+            mav[gas] = !!active;
+            manualO2 = mav.o2;
+            manualDil = mav.dil;
+            updateMavAudio();
+        }
+        function startInject(t) { setInject(t, true); }
+        function stopInject(t) {
+            if (t) {
+                setInject(t, false);
+            } else {
+                setInject('o2', false);
+                setInject('dil', false);
+            }
+        }
+        function bindMavBtn(btnId, gas) {
+            const btn = document.getElementById(btnId);
+            if (!btn) return;
+            btn.addEventListener('pointerdown', e => {
+                e.preventDefault();
+                try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+                setInject(gas, true);
+            });
+            ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => {
+                btn.addEventListener(ev, () => setInject(gas, false));
+            });
+            btn.addEventListener('contextmenu', e => e.preventDefault());
+        }
         function setCMF(v) { params.cmfRate = v; document.querySelectorAll('.btn-cmf').forEach(btn => btn.classList.toggle('active-cmf', Math.abs(parseFloat(btn.dataset.val) - v) < 0.01)); }
         function setComputerSP(v) { params.computerSP = v; document.querySelectorAll('.btn-sp').forEach(btn => btn.classList.toggle('active-sp', Math.abs(parseFloat(btn.dataset.val) - v) < 0.01)); refreshUI(); }
 
-        function loop() {
-            const now = Date.now(); let dt = now - lastTime; if (dt > 100) dt = 16; lastTime = now;
-            const dtMin = dt / 60000; params.po2 = Math.min(params.depthATA, Math.max(0, params.po2));
+        function physicsStep(dtSec) {
+            const dtMin = dtSec / 60;
+            params.po2 = Math.min(params.depthATA, Math.max(0, params.po2));
+
+            // 1. 传感器一阶惯性滞后 (时间常数 TAU = 1.5s)
+            const TAU = 1.5;
+            const alpha = 1 - Math.exp(-dtSec / TAU);
+            for (let i = 0; i < 3; i++) {
+                // 各单元微小偏置与逼真电信号微扰
+                const target = Math.max(0, params.po2 + sensorOffsets[i] + (Math.random() * 0.006 - 0.003));
+                params.cells[i] += (target - params.cells[i]) * alpha;
+            }
+            // 表决值 (中位数表决 Voter)
+            const sorted = [...params.cells].sort((a, b) => a - b);
+            const votedPo2 = sorted[1];
+            params.displayPo2 = votedPo2;
+
+            // 2. 气体动力学仿真
             if (manualDil) {
-                // 稀释气注入深度补偿：深度越深，注入的摩尔量越大，混合越快
-                // 浅水区 (1 ATA) 系数约为 1.2，深水区 (9 ATA) 系数约为 10+
+                // 稀释气注入冲洗：深度越深置换越快
                 const baseSpeed = 0.6;
-                const decayFactor = 1 - Math.exp(-baseSpeed * params.depthATA * dtMin * 60);
-                params.po2 = params.po2 * (1 - decayFactor) + (params.diluentFO2 * params.depthATA) * decayFactor; params.displayPo2 = params.po2;
+                const decayFactor = 1 - Math.exp(-baseSpeed * params.depthATA * dtSec);
+                params.po2 = params.po2 * (1 - decayFactor) + (params.diluentFO2 * params.depthATA) * decayFactor;
             } else {
-                let flow_sol = 0; solenoidActive = false;
+                let flow_sol = 0;
+                solenoidActive = false;
                 if (params.mode === 'solenoid' || params.mode === 'hybrid') {
-                    solenoidTimer += dt;
+                    solenoidTimer += dtSec * 1000;
                     if (solenoidTimer >= 4000) {
                         solenoidTimer = 0;
-                        if (params.po2 < params.computerSP - 0.005) {
+                        // 控制器读取传感器表决值（模拟真实硬件延迟与自然的电磁阀过冲）
+                        if (votedPo2 < params.computerSP - 0.005) {
                             let msNeeded = ((0.08 * params.loopVolume) / params.depthATA / params.solenoidRate) * 60000;
-                            if (params.mode === 'hybrid') msNeeded *= 0.5; // Hybrid mode: Halve pulse to reduce PPO2 spikes (rEvo style)
+                            if (params.mode === 'hybrid') msNeeded *= 0.5; // Hybrid mode: 脉宽减半防尖峰
                             params.currentPulseLimit = Math.max(100, Math.min(2500, msNeeded));
                             solenoidShouldFire = true;
-                        } else { solenoidShouldFire = false; }
+                        } else {
+                            solenoidShouldFire = false;
+                        }
                     }
-                    if (solenoidShouldFire && solenoidTimer < params.currentPulseLimit) { solenoidActive = true; flow_sol = params.solenoidRate; }
+                    if (solenoidShouldFire && solenoidTimer < params.currentPulseLimit) {
+                        solenoidActive = true;
+                        flow_sol = params.solenoidRate;
+                    }
                 }
                 if (solenoidActive && !lastSolenoidState) audioManager.playClick();
                 lastSolenoidState = solenoidActive;
@@ -2844,8 +2934,8 @@
                 let real_inc_sol = (flow_sol * dtMin * params.depthATA) / params.loopVolume;
 
                 // 物理模型精修：
-                // 1. CMF 和 代谢 (metabolism) 是恒定质量流，其对 PPO2 的单位时间贡献在恒温及恒定回路体积下不随深度变化 (1.0 ATA)
-                // 2. MAV O2 注入是体积流，受环境压力影响，深度越深，注入的氧气摩尔量越大，PPO2 变化越剧烈 (depthATA)
+                // 1. CMF 和代谢为恒定质量流，单位时间对 PPO2 贡献不随深度变化
+                // 2. MAV O2 注入为体积流，受环境压影响
                 let flow_base = -params.metabolism;
                 if (params.mode === 'cmf' || params.mode === 'hybrid') flow_base += params.cmfRate;
                 if (params.mode === 'needle') {
@@ -2855,38 +2945,57 @@
                 }
 
                 let mav_o2_flow = manualO2 ? params.mavRate : 0;
-
                 let real_inc_legit = ((flow_base * 1.0) + (mav_o2_flow * params.depthATA)) * dtMin / params.loopVolume;
 
-                params.po2 += (real_inc_sol + real_inc_legit); params.displayPo2 += real_inc_legit;
-                if (solenoidActive) params.displayPo2 = Math.min(params.computerSP + 0.05, params.displayPo2 + real_inc_sol);
-                if (!solenoidActive && params.po2 > params.displayPo2) params.displayPo2 = params.po2;
-                if (params.po2 < params.displayPo2) params.displayPo2 = params.po2;
+                // 物理真实回路 PPO2 更新 (无任何人工上限截断与突变)
+                params.po2 = Math.max(0, params.po2 + real_inc_sol + real_inc_legit);
             }
-            document.getElementById('vis-mav-o2').classList.toggle('active-injection', manualO2);
-            document.getElementById('vis-mav-dil').classList.toggle('active-injection', manualDil);
-            document.getElementById('vis-solenoid').classList.toggle('active-injection', solenoidActive);
-            const visCmf = document.getElementById('vis-cmf'), sprayCmf = visCmf.querySelector('.spray-effect');
-            if (params.mode === 'cmf' || params.mode === 'hybrid' || params.mode === 'needle') {
-                visCmf.classList.add('active-injection');
-                let cur = (params.mode === 'needle') ? params.needleBase : params.cmfRate;
-                sprayCmf.style.width = Math.min(280, cur * 140) + 'px';
-            } else { visCmf.classList.remove('active-injection'); sprayCmf.style.width = '0px'; }
-            document.getElementById('btn-mav-o2').classList.toggle('active-key', manualO2);
-            document.getElementById('btn-mav-dil').classList.toggle('active-key', manualDil);
-            if (now - lastSlowUI > 800) { updateSlowUI(); lastSlowUI = now; }
-            draw();
+
+            // 注气动画视觉与按键反馈
+            document.getElementById('vis-mav-o2')?.classList.toggle('active-injection', manualO2);
+            document.getElementById('vis-mav-dil')?.classList.toggle('active-injection', manualDil);
+            document.getElementById('vis-solenoid')?.classList.toggle('active-injection', solenoidActive);
+            const visCmf = document.getElementById('vis-cmf');
+            if (visCmf) {
+                const sprayCmf = visCmf.querySelector('.spray-effect');
+                if (params.mode === 'cmf' || params.mode === 'hybrid' || params.mode === 'needle') {
+                    visCmf.classList.add('active-injection');
+                    let cur = (params.mode === 'needle') ? params.needleBase : params.cmfRate;
+                    if (sprayCmf) sprayCmf.style.width = Math.min(280, cur * 140) + 'px';
+                } else {
+                    visCmf.classList.remove('active-injection');
+                    if (sprayCmf) sprayCmf.style.width = '0px';
+                }
+            }
+            document.getElementById('btn-mav-o2')?.classList.toggle('active-key', manualO2);
+            document.getElementById('btn-mav-dil')?.classList.toggle('active-key', manualDil);
+
+            // 0.8s 周期历史采样
+            slowUITimer += dtSec;
+            if (slowUITimer >= 0.8) {
+                slowUITimer = 0;
+                history.push(params.displayPo2);
+                if (history.length > maxHistory) history.shift();
+            }
+
+            refreshUI();
+        }
+
+        // 向后兼容接口
+        function loop() {
+            physicsStep(1 / 60);
         }
 
         /**
          * 辅助函数：应用 DC (Dive Computer) 告警颜色
          */
         function applyDcColor(el, val) {
+            if (!el) return;
             el.classList.remove('val-alarm-red', 'val-alarm-purple');
-            if (val > 1.60 || (val < 0.40 && val > 0.01)) { // 低于0.4或高于1.6变红
-                el.classList.add('val-alarm-red');
-            } else if (val <= 0.16) { // 极度缺氧变紫
+            if (val <= 0.16) { // 极度缺氧黑视变紫（最高优先级）
                 el.classList.add('val-alarm-purple');
+            } else if (val > 1.60 || val < 0.40) { // 高于1.60或低于0.40变红
+                el.classList.add('val-alarm-red');
             }
         }
 
@@ -2894,12 +3003,13 @@
             const visual = document.getElementById('diver-visual'), panel = document.getElementById('hud-alert-panel');
             const title = document.getElementById('alert-title'), list = document.getElementById('alert-list'), endDisp = document.getElementById('disp-end');
             let end = Math.max(0, (params.depthM + 10) * (1 - params.diluentFHe) - 10);
-            endDisp.innerText = end.toFixed(0) + "m";
-            visual.classList.remove('state-hyperoxia', 'state-hypoxia', 'state-narcosis');
-            panel.className = 'hud-screen hud-right status-ok'; title.innerText = "STATUS: OK"; title.style.color = "var(--accent-green)";
-            list.innerHTML = "<li>Life Support Normal</li>";
+            if (endDisp) endDisp.innerText = end.toFixed(0) + "m";
+            if (visual) visual.classList.remove('state-hyperoxia', 'state-hypoxia', 'state-narcosis');
+            if (panel) panel.className = 'hud-screen hud-right status-ok';
+            if (title) { title.innerText = "STATUS: OK"; title.style.color = "var(--accent-green)"; }
+            if (list) list.innerHTML = "<li>Life Support Normal</li>";
 
-            // 1. PPO2 告警颜色：不仅修改状态描述，还修改 UI 数值
+            // 1. PPO2 告警颜色联动
             const ppo2El = document.getElementById('disp-po2');
             applyDcColor(ppo2El, po2);
             applyDcColor(document.getElementById('cell-1'), params.cells[0]);
@@ -2909,14 +3019,16 @@
             // 2. MOD 告警检查：如果 Diluent PPO2 > 1.40，深度变红
             const depthEl = document.getElementById('disp-depth');
             const dilPPO2 = params.diluentFO2 * params.depthATA;
-            depthEl.classList.remove('val-alarm-red');
-            if (dilPPO2 > 1.40) {
-                depthEl.classList.add('val-alarm-red');
+            if (depthEl) {
+                depthEl.classList.remove('val-alarm-red');
+                if (dilPPO2 > 1.40) depthEl.classList.add('val-alarm-red');
             }
 
             if (po2 > 1.6) {
-                visual.classList.add('state-hyperoxia'); panel.className = 'hud-screen hud-right status-high'; title.innerText = "CNS TOXICITY"; title.style.color = "var(--danger-high)";
-                list.innerHTML = "<li>Twitching (Face/Lips)</li><li>Visual/Ear Disturbance</li><li>Nausea / Dizziness</li><li style='color:#ff5555; font-weight:bold;'>CONVULSIONS (DEATH)</li>";
+                if (visual) visual.classList.add('state-hyperoxia');
+                if (panel) panel.className = 'hud-screen hud-right status-high';
+                if (title) { title.innerText = "CNS TOXICITY"; title.style.color = "var(--danger-high)"; }
+                if (list) list.innerHTML = "<li>Twitching (Face/Lips)</li><li>Visual/Ear Disturbance</li><li>Nausea / Dizziness</li><li style='color:#ff5555; font-weight:bold;'>CONVULSIONS (DEATH)</li>";
 
                 // --- Linkage: Convulsions (> 2.0) = Stop Breathing ---
                 if (po2 > 2.0) {
@@ -2928,37 +3040,28 @@
                     }
                 }
             } else if (po2 < 0.16) {
-                visual.classList.add('state-hypoxia'); panel.className = 'hud-screen hud-right status-low'; title.innerText = "HYPOXIA"; title.style.color = "var(--danger-low)";
-                list.innerHTML = "<li>Confusion / Euphoria</li><li>Loss of Coordination</li><li style='color:#e0aaff; font-weight:bold;'>BLACKOUT (DEATH)</li>";
+                if (visual) visual.classList.add('state-hypoxia');
+                if (panel) panel.className = 'hud-screen hud-right status-low';
+                if (title) { title.innerText = "HYPOXIA"; title.style.color = "var(--danger-low)"; }
+                if (list) list.innerHTML = "<li>Confusion / Euphoria</li><li>Loss of Coordination</li><li style='color:#e0aaff; font-weight:bold;'>BLACKOUT (DEATH)</li>";
 
                 // --- Linkage: Unconscious = Stop Breathing ---
                 const breathToggle = document.getElementById('breath-toggle');
                 if (breathToggle && breathToggle.checked) {
                     breathToggle.checked = false;
                     if (window.audioManager) audioManager.setBreath(false);
-                    // Optional: Visual cue or console log
                     console.warn("Diver Blackout: Breathing stopped.");
                 }
             } else if (end > 40) {
-                visual.classList.add('state-narcosis'); panel.className = 'hud-screen hud-right status-narc'; title.innerText = "NARCOSIS"; title.style.color = "var(--danger-narc)";
-                list.innerHTML = "<li>Slowed Reaction</li><li>Impaired Judgment</li><li style='color:#ff88ff'>Stupor / Anesthesia</li>";
+                if (visual) visual.classList.add('state-narcosis');
+                if (panel) panel.className = 'hud-screen hud-right status-narc';
+                if (title) { title.innerText = "NARCOSIS"; title.style.color = "var(--danger-narc)"; }
+                if (list) list.innerHTML = "<li>Slowed Reaction</li><li>Impaired Judgment</li><li style='color:#ff88ff'>Stupor / Anesthesia</li>";
             }
         }
 
-        function updateSlowUI() {
-            // This handles the periodic data recording (0.8s interval)
-            history.push(params.displayPo2);
-            if (history.length > maxHistory) history.shift();
-
-            // Also refresh visual elements
-            refreshUI();
-        }
-
         function refreshUI() {
-            // This handles the visual display updates only
-            params.cells = params.cells.map(() => Math.max(0, params.displayPo2 + Math.random() * 0.04 - 0.02));
-            const avg = params.cells.reduce((a, b) => a + b) / 3;
-            updateUIVal('disp-po2', avg.toFixed(2));
+            updateUIVal('disp-po2', params.displayPo2.toFixed(2));
             updateUIVal('cell-1', params.cells[0].toFixed(2));
             updateUIVal('cell-2', params.cells[1].toFixed(2));
             updateUIVal('cell-3', params.cells[2].toFixed(2));
@@ -2966,39 +3069,103 @@
             updateUIVal('val-sp-display', params.visualSP.toFixed(1));
             updateUIVal('disp-depth', params.depthM + 'm');
             updateUIVal('val-depth-display', params.depthM);
-            updateDiverStatus(avg);
+            updateDiverStatus(params.displayPo2);
         }
 
-        const ctx = document.getElementById('chartCanvas').getContext('2d');
+        const chartCanvas = document.getElementById('chartCanvas');
+        const ctx = chartCanvas.getContext('2d');
+        let lastCanvasClientW = 0, lastCanvasClientH = 0;
+
+        function resizeCanvasIfNeeded() {
+            const dpr = window.devicePixelRatio || 1;
+            const clientW = chartCanvas.clientWidth;
+            const clientH = chartCanvas.clientHeight;
+            if (clientW !== lastCanvasClientW || clientH !== lastCanvasClientH) {
+                lastCanvasClientW = clientW;
+                lastCanvasClientH = clientH;
+                chartCanvas.width = Math.floor(clientW * dpr);
+                chartCanvas.height = Math.floor(clientH * dpr);
+            }
+        }
+        window.addEventListener('resize', resizeCanvasIfNeeded);
+
         function draw() {
-            const w = ctx.canvas.width = ctx.canvas.clientWidth, h = ctx.canvas.height = ctx.canvas.clientHeight;
+            resizeCanvasIfNeeded();
+            const dpr = window.devicePixelRatio || 1;
+            const w = chartCanvas.width, h = chartCanvas.height;
+            if (!w || !h) return;
+
+            ctx.save();
             ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
-            ctx.strokeStyle = '#222'; ctx.lineWidth = 1; ctx.font = '10px Segoe UI'; ctx.fillStyle = '#eee'; ctx.textAlign = 'right';
+            ctx.strokeStyle = '#222'; ctx.lineWidth = 1 * dpr;
+            ctx.font = `${Math.round(10 * dpr)}px 'Segoe UI', Tahoma, sans-serif`;
+            ctx.fillStyle = '#eee'; ctx.textAlign = 'right';
+
             [1.8, 1.6, 1.4, 1.2, 1.0, 0.8, 0.6, 0.4, 0.2].forEach(v => {
-                let y = h - (v / 2.0) * h; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); ctx.fillText(v.toFixed(1), w - 5, y + 3);
+                let y = h - (v / 2.0) * h;
+                ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+                ctx.fillText(v.toFixed(1), w - (5 * dpr), y + (3 * dpr));
             });
+
+            // 危险区域填充
             ctx.fillStyle = 'rgba(255,0,0,0.15)'; ctx.fillRect(0, 0, w, h - (1.6 / 2.0) * h);
             ctx.fillStyle = 'rgba(150,0,255,0.15)'; ctx.fillRect(0, h - (0.16 / 2.0) * h, w, (0.16 / 2.0) * h);
+
+            // Target SP 虚线
             const spY = h - (params.visualSP / 2.0) * h;
-            ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 1.5; ctx.setLineDash([8, 4]); ctx.beginPath(); ctx.moveTo(0, spY); ctx.lineTo(w, spY); ctx.stroke();
-            ctx.setLineDash([]); ctx.fillStyle = '#00e5ff'; ctx.font = 'bold 11px Segoe UI'; ctx.textAlign = 'left';
-            ctx.fillText(" [ TARGET SP: " + params.visualSP.toFixed(2) + " ]", 10, spY - 6);
-            if (history.length > 1) { ctx.beginPath(); ctx.lineWidth = 2; ctx.strokeStyle = '#00ff41'; history.forEach((v, i) => { let x = (i / maxHistory) * w, y = h - (v / 2.0) * h; if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }); ctx.stroke(); }
+            ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 1.5 * dpr; ctx.setLineDash([8 * dpr, 4 * dpr]);
+            ctx.beginPath(); ctx.moveTo(0, spY); ctx.lineTo(w, spY); ctx.stroke();
+            ctx.setLineDash([]); ctx.fillStyle = '#00e5ff';
+            ctx.font = `bold ${Math.round(11 * dpr)}px 'Segoe UI', Tahoma, sans-serif`; ctx.textAlign = 'left';
+            ctx.fillText(" [ TARGET SP: " + params.visualSP.toFixed(2) + " ]", 10 * dpr, spY - (6 * dpr));
+
+            // PPO2 历史曲线
+            if (history.length > 1) {
+                ctx.beginPath(); ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#00ff41';
+                history.forEach((v, i) => {
+                    let x = (i / maxHistory) * w, y = h - (v / 2.0) * h;
+                    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+                });
+                ctx.stroke();
+            }
+            ctx.restore();
         }
 
-        function renderLoop() { if (document.visibilityState === 'visible') draw(); requestAnimationFrame(renderLoop); }
-        requestAnimationFrame(renderLoop);
-        // const worker = new Worker(URL.createObjectURL(new Blob([`setInterval(() => postMessage('tick'), 16);`], { type: 'text/javascript' }))); // Removed worker
-        // worker.onmessage = loop; // Removed worker message handler
+        // --- 游戏级固定时间步长累加器架构 (解耦物理计算与屏幕渲染) ---
+        const FIXED_DT = 1 / 60; // 60Hz 物理仿真步长
+        let accumulator = 0;
+        let lastEngineTime = performance.now();
+
+        function mainEngineLoop(now) {
+            if (document.visibilityState === 'visible') {
+                const frameSec = Math.min((now - lastEngineTime) / 1000, 0.25);
+                accumulator += frameSec;
+                while (accumulator >= FIXED_DT) {
+                    physicsStep(FIXED_DT);
+                    accumulator -= FIXED_DT;
+                }
+                draw();
+            }
+            lastEngineTime = now;
+            requestAnimationFrame(mainEngineLoop);
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+                lastEngineTime = performance.now();
+                accumulator = 0;
+            }
+        });
+
+        requestAnimationFrame(mainEngineLoop);
+
         window.onload = function () {
-            // Updated Init logic
+            // 初始化参数
             setDiluent('Air', 0.21, 0.00);
             setMode('manual');
             setVO2(1.0);
             setDepth(10);
             refreshUI();
-            loop();
-            setInterval(loop, 16);
 
             // --- 全新开机序列逻辑 ---
             const overlay = document.getElementById('startup-overlay');
@@ -3078,8 +3245,24 @@
                 installBtn.style.display = 'none';
             });
 
-            window.addEventListener('keydown', e => { if (e.code === 'ArrowUp' || e.code === 'KeyO') startInject('o2'); if (e.code === 'ArrowDown' || e.code === 'KeyD') startInject('dil'); });
-            window.addEventListener('keyup', e => { if (e.code === 'ArrowUp' || e.code === 'KeyO') stopInject(); if (e.code === 'ArrowDown' || e.code === 'KeyD') stopInject(); });
+            // MAV 现代 Pointer 捕获与防误触绑定
+            bindMavBtn('btn-mav-o2', 'o2');
+            bindMavBtn('btn-mav-dil', 'dil');
+            window.addEventListener('blur', () => {
+                setInject('o2', false);
+                setInject('dil', false);
+            });
+
+            // 键盘快捷键（过滤 e.repeat，避免方向键与页面滑动/滑块焦点冲突）
+            window.addEventListener('keydown', e => {
+                if (e.repeat) return;
+                if (e.code === 'KeyO') setInject('o2', true);
+                if (e.code === 'KeyD') setInject('dil', true);
+            });
+            window.addEventListener('keyup', e => {
+                if (e.code === 'KeyO') setInject('o2', false);
+                if (e.code === 'KeyD') setInject('dil', false);
+            });
         };
     </script>
 </body>

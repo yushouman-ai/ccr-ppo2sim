@@ -1,17 +1,31 @@
 {
     "name": "CCR PPO2 Simulator V0.9b",
     "short_name": "CCR PPO2",
+    "id": "./",
+    "scope": "./",
     "start_url": "./index.html",
     "display": "standalone",
     "background_color": "#030512",
     "theme_color": "#030512",
-    "orientation": "portrait",
+    "orientation": "any",
     "icons": [
+        {
+            "src": "icon_512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "any"
+        },
+        {
+            "src": "icon_512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
         {
             "src": "icon.webp",
             "sizes": "512x512",
             "type": "image/webp",
-            "purpose": "any maskable"
+            "purpose": "any"
         }
     ]
 }
